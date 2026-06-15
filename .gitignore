@@ -1,0 +1,11 @@
+GOSTYLE.md
+GOPROMPTS.md
+
+# Build artifacts
+/vicon
+
+# Recorded / downloaded media
+*.mp4
+*.h264
+*.m3u8
+*.ts

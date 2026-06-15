@@ -28,12 +28,79 @@ func interAU(b byte) [][]byte {
 	return [][]byte{{0x41, b, b, b}} // non-IDR slice (type 1)
 }
 
+func mulawPacket() []byte {
+	return bytes.Repeat([]byte{0x7f}, 160) // 160 µ-law samples = 20ms @ 8kHz
+}
+
+func TestRecorderMP4WithAudio(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "av.mp4")
+	rec, err := NewStreamRecorder(path, false, false)
+	if err != nil {
+		t.Fatalf("new recorder: %v", err)
+	}
+
+	rec.audioSample(mulawPacket()) // before keyframe → dropped (not yet inited)
+	rec.sample(keyframeAU(), 0)
+	rec.audioSample(mulawPacket()) // recorded
+	rec.sample(interAU(1), 3000)
+	rec.audioSample(mulawPacket())
+	rec.sample(keyframeAU(), 6000)
+	if err := rec.close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var init fmp4.Init
+	if err := init.Unmarshal(f); err != nil {
+		t.Fatalf("init unmarshal: %v", err)
+	}
+	if len(init.Tracks) != 2 {
+		t.Fatalf("tracks = %d; want 2 (video+audio)", len(init.Tracks))
+	}
+	if _, ok := init.Tracks[0].Codec.(*fmp4.CodecH264); !ok {
+		t.Errorf("track 0 = %T; want *CodecH264", init.Tracks[0].Codec)
+	}
+	lpcm, ok := init.Tracks[1].Codec.(*fmp4.CodecLPCM)
+	if !ok {
+		t.Fatalf("track 1 = %T; want *CodecLPCM", init.Tracks[1].Codec)
+	}
+	if lpcm.SampleRate != PCMUSampleRate || lpcm.BitDepth != 16 || lpcm.ChannelCount != 1 {
+		t.Errorf("lpcm = %+v; want 8000/16/1", lpcm)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parts fmp4.Parts
+	if err := parts.Unmarshal(data); err != nil {
+		t.Fatalf("parts unmarshal: %v", err)
+	}
+	counts := map[int]int{}
+	for _, p := range parts {
+		for _, tr := range p.Tracks {
+			counts[tr.ID] += len(tr.Samples)
+		}
+	}
+	if counts[1] == 0 {
+		t.Error("no video samples")
+	}
+	if counts[2] != 2 {
+		t.Errorf("audio samples = %d; want 2 (1 dropped pre-keyframe)", counts[2])
+	}
+}
+
 func TestRecorderMP4IsValid(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out.mp4")
 	rec, err := NewStreamRecorder(path, false, false)
 	if err != nil {
 		t.Fatalf("new recorder: %v", err)
 	}
+	rec.audio = false // this test exercises the video-only muxer path
 
 	// One GOP, then a second keyframe to force a fragment flush.
 	rec.sample(keyframeAU(), 0)
@@ -86,18 +153,18 @@ func TestRecorderMP4WaitsForKeyframe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new recorder: %v", err)
 	}
-	// Only inter frames: nothing should be written (no init segment).
+	// Only inter frames: nothing is written (no init segment), so the empty
+	// file is removed on close and wrote() is false.
 	rec.sample(interAU(1), 0)
 	rec.sample(interAU(2), 3000)
 	if err := rec.close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("stat: %v", err)
+	if rec.wrote() {
+		t.Error("expected wrote()=false without a keyframe")
 	}
-	if info.Size() != 0 {
-		t.Errorf("expected empty file without a keyframe, got %d bytes", info.Size())
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("expected the empty file to be removed; stat err = %v", err)
 	}
 }
 

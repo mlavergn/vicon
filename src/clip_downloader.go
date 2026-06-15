@@ -20,8 +20,9 @@ func NewClipDownloader(client VicoClient) ClipDownloader {
 }
 
 // download fetches the clip for an event trace ID and writes it to output (or a
-// derived default name). It refuses to overwrite an existing file unless force.
-// Returns the path written.
+// derived default name). HLS (.m3u8) clips are remuxed to a single .mp4; other
+// URLs are saved directly. It refuses to overwrite unless force. Returns the
+// path written.
 func (id ClipDownloader) download(traceID, output string, force bool) (string, error) {
 	event, err := id.client.event(traceID)
 	if err != nil {
@@ -31,9 +32,14 @@ func (id ClipDownloader) download(traceID, output string, force bool) (string, e
 		return "", fmt.Errorf("event %s has no video clip", traceID)
 	}
 
+	hls := id.extension(event.VideoURL) == ".m3u8"
 	path := output
 	if path == "" {
-		path = traceID + id.extension(event.VideoURL)
+		if hls {
+			path = traceID + ".mp4"
+		} else {
+			path = traceID + id.extension(event.VideoURL)
+		}
 	}
 	if !force {
 		if _, err := os.Stat(path); err == nil {
@@ -41,24 +47,35 @@ func (id ClipDownloader) download(traceID, output string, force bool) (string, e
 		}
 	}
 
-	resp, err := http.Get(event.VideoURL)
+	if hls {
+		if err := NewHLSDownloader().toMP4(event.VideoURL, path); err != nil {
+			return "", err
+		}
+		return path, nil
+	}
+	return path, id.saveDirect(event.VideoURL, path)
+}
+
+// saveDirect streams a non-HLS clip URL straight to a file.
+func (id ClipDownloader) saveDirect(rawURL, path string) error {
+	resp, err := http.Get(rawURL)
 	if err != nil {
-		return "", fmt.Errorf("download: %w", err)
+		return fmt.Errorf("download: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download: unexpected status %s", resp.Status)
+		return fmt.Errorf("download: unexpected status %s", resp.Status)
 	}
 
 	file, err := os.Create(path)
 	if err != nil {
-		return "", fmt.Errorf("create %s: %w", path, err)
+		return fmt.Errorf("create %s: %w", path, err)
 	}
 	defer file.Close()
 	if _, err := io.Copy(file, resp.Body); err != nil {
-		return "", fmt.Errorf("write %s: %w", path, err)
+		return fmt.Errorf("write %s: %w", path, err)
 	}
-	return path, nil
+	return nil
 }
 
 // extension returns the file extension implied by a clip URL, defaulting to

@@ -12,12 +12,15 @@ import (
 	"log"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 )
+
+// version is the build version, injected from the VERSION file via ldflags
+// (see the Makefile); it falls back to "dev" for a plain `go build`.
+var version = "dev"
 
 // CLI is the namespace for command construction and holds the credentials
 // bound to the persistent --email / --password flags, shared by every command.
@@ -45,11 +48,24 @@ func (id *CLI) rootCommand() *cobra.Command {
 	root.PersistentFlags().StringVar(&id.email, "email", "", "account email (required)")
 	root.PersistentFlags().StringVar(&id.password, "password", "", "account password (required)")
 
+	root.AddCommand(id.versionCommand())
 	root.AddCommand(id.loginCommand())
 	root.AddCommand(id.devicesCommand())
 	root.AddCommand(id.eventsCommand())
 	root.AddCommand(id.streamCommand())
 	return root
+}
+
+// versionCommand prints the build version (no credentials required).
+func (id *CLI) versionCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "version",
+		Short: "Print the version",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			fmt.Fprintln(cmd.OutOrStdout(), version)
+			return nil
+		},
+	}
 }
 
 // auth builds an AuthClient from the persistent credential flags, requiring both.
@@ -214,11 +230,6 @@ func (id *CLI) eventsCommand() *cobra.Command {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Downloaded %s\n", path)
-			if strings.HasSuffix(strings.ToLower(path), ".m3u8") {
-				fmt.Fprintln(cmd.OutOrStdout(),
-					"Note: this is an HLS playlist, not a standalone video. "+
-						"To produce a flat file: ffmpeg -i <videoUrl> -c copy clip.mp4")
-			}
 			return nil
 		},
 	}
@@ -299,6 +310,8 @@ func (id *CLI) stream(cmd *cobra.Command, auth AuthClient, serial, output, size,
 		return fmt.Errorf("add transceivers: %w", err)
 	}
 	peer.setOnSample(recorder.sample)
+	peer.setOnAudio(recorder.audioSample)
+	peer.setOnFailed(cancel)
 
 	viewer := NewStreamViewer(peer, cancel)
 	sc := NewSignalClient(ticket, serial, viewer)
@@ -318,6 +331,9 @@ func (id *CLI) stream(cmd *cobra.Command, auth AuthClient, serial, output, size,
 	sc.close()
 	if err := recorder.close(); err != nil {
 		return err
+	}
+	if !recorder.wrote() {
+		return fmt.Errorf("no video received from camera (the stream did not connect); nothing saved")
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Saved %s\n", output)
 	return nil

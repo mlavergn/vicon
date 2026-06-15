@@ -1,7 +1,6 @@
 # Testing
 
-Acceptance checklist for the unified `vicon` CLI, in the style of
-`vico-cli/TESTING.md`. Each case is marked:
+Acceptance checklist for the `vicon` CLI. Each case is marked:
 
 - `[PASS]` — verified locally (no account needed) or covered by `go test`.
 - `[TODO]` — requires a live Vicohome account / camera to verify; commands and
@@ -18,9 +17,11 @@ go test ./src/...
 
 Covers: token cache round-trip/expiry, login-response parsing, auth-error
 classification, device/event map decoding, event search matching, time-range
-parsing, clip-URL extension, and the fragmented-MP4 muxer (synthetic H.264 →
-parse the `.mp4` back to one H.264 track with SPS/PPS round-trip; `--raw`
-Annex-B framing; keyframe-wait; overwrite refusal).
+parsing, clip-URL extension, the fragmented-MP4 muxer (synthetic H.264 → parse
+the `.mp4` back; `--raw` Annex-B framing; keyframe-wait; overwrite refusal),
+live audio (PCMU → LPCM track, dropped before the first keyframe), and the HLS
+remux (synthetic MPEG-TS → `.mp4` with H.264 + AAC tracks; playlist/token
+resolution).
 
 ## CLI structure
 
@@ -44,6 +45,14 @@ Available Commands:
   help        Help about any command
   login       Verify credentials and cache an auth token
   stream      Record a live camera stream to disk (stop with Ctrl-C)
+  version     Print the version
+```
+
+### `./vicon version` prints the VERSION file `[PASS]`
+
+```bash
+➜ ./vicon version          # built via `make build` (ldflags from VERSION)
+1.0.0
 ```
 
 ### `./vicon events search` requires field/value `[PASS]`
@@ -94,25 +103,29 @@ Trace ID                             Timestamp            Device Name           
 
 Fields: `serialNumber` (exact), `deviceName`/`birdName` (substring).
 
-### `./vicon events download <traceId>` `[TODO / KNOWN LIMITATION]`
+### `./vicon events download <traceId>` `[PASS unit / TODO live]`
 
-The event `videoUrl` is an HLS playlist (`.m3u8`), so this currently saves the
-playlist, not a flat video. The command prints a hint when the output is HLS.
-To get a single file today: `ffmpeg -i "<videoUrl>" -c copy clip.mp4`.
+The event `videoUrl` is an HLS playlist (`.m3u8`). `events download` fetches the
+playlist + MPEG-TS segments and remuxes them to a single `.mp4` (H.264 + AAC),
+pure Go. The demux→mux core and playlist/token resolution are unit-tested
+(`TestHLSRemuxToMP4` builds a synthetic TS and checks the output parses to two
+tracks; `TestHLSSegmentsResolution`). A real-account run confirms A/V sync.
 
 ```bash
 ➜ ./vicon events download <traceId> --email E --password P
-Downloaded <traceId>.m3u8
-Note: this is an HLS playlist, not a standalone video. See README "Known limitations".
+Downloaded <traceId>.mp4
 ```
 
 ## Live streaming
 
 ### `./vicon stream <serial>` → fragmented MP4 `[PASS]`
 
-Verified live against a real camera: full handshake (AUTH → JOIN_LIVE → camera
-wake → offer/answer → ICE connected → DataChannel `startLive` → H264 + PCMU
-tracks), recorded until the camera dropped (`PEER_OUT`), file finalized cleanly.
+Verified live against a real camera, end to end: full handshake (AUTH →
+JOIN_LIVE → camera wake → offer/answer → ICE connected → DataChannel `startLive`
+→ H264 + PCMU tracks), recorded until the camera dropped (`PEER_OUT`), file
+finalized cleanly. A real capture validated via `TestVerifyCapture` carried both
+a 2304x1296 H.264 track and a synced LPCM (G.711) audio track. A failed/empty
+connection writes no file and reports "nothing saved".
 
 ```bash
 ➜ ./vicon stream <serial> --email E --password P

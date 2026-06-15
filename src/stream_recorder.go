@@ -6,6 +6,7 @@ import (
 	"os"
 	"sync"
 
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/g711"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4"
 )
@@ -17,6 +18,12 @@ const H264ClockRate = 90000
 // unit at close, whose real duration is unknown (no following timestamp).
 const DefaultLastDuration = H264ClockRate / 30
 
+// PCMUSampleRate is the G.711 µ-law clock (8 kHz, mono) — the live audio track.
+const PCMUSampleRate = 8000
+
+// AudioFragmentSamples flushes an audio fragment every N packets (~1s at 20ms).
+const AudioFragmentSamples = 50
+
 // StreamRecorder writes incoming H264 access units to disk, either as a
 // fragmented .mp4 (default, via mediacommon) or as raw Annex-B .h264 (--raw).
 //
@@ -25,10 +32,12 @@ const DefaultLastDuration = H264ClockRate / 30
 // Fragments are flushed at each keyframe (GOP-aligned).
 type StreamRecorder struct {
 	file *os.File
+	path string
 	raw  bool
 
-	mu     sync.Mutex
-	closed bool
+	mu      sync.Mutex
+	closed  bool
+	started bool // true once real content (init segment / raw NALs) is written
 
 	// MP4 muxing state (unused in raw mode).
 	inited     bool
@@ -44,6 +53,11 @@ type StreamRecorder struct {
 	pendingTs    uint32
 	pendingKey   bool
 	lastDuration uint32
+
+	// Audio muxing state (LPCM track 2; mp4 + audio only). Shares id.seq.
+	audio           bool
+	audioFrag       []*fmp4.Sample
+	audioDecodeTime uint64
 }
 
 // NewStreamRecorder opens the output file, refusing to overwrite unless force.
@@ -57,7 +71,7 @@ func NewStreamRecorder(path string, raw, force bool) (*StreamRecorder, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", path, err)
 	}
-	return &StreamRecorder{file: file, raw: raw}, nil
+	return &StreamRecorder{file: file, path: path, raw: raw, audio: !raw}, nil
 }
 
 // sample is the WebRTCPeer sample callback: it records one access unit captured
@@ -101,8 +115,24 @@ func (id *StreamRecorder) close() error {
 		if err := id.flushFragment(); err != nil {
 			log.Printf("[recorder] final fragment: %v", err)
 		}
+		if err := id.flushAudioFragment(); err != nil {
+			log.Printf("[recorder] final audio fragment: %v", err)
+		}
 	}
-	return id.file.Close()
+	err := id.file.Close()
+	if !id.started {
+		// Nothing was recorded (e.g. the stream never connected): don't leave a
+		// misleading zero-length file behind.
+		os.Remove(id.path)
+	}
+	return err
+}
+
+// wrote reports whether any media was actually recorded (vs. an empty session).
+func (id *StreamRecorder) wrote() bool {
+	id.mu.Lock()
+	defer id.mu.Unlock()
+	return id.started
 }
 
 // writeRaw appends each NAL unit in Annex-B framing.
@@ -112,6 +142,7 @@ func (id *StreamRecorder) writeRaw(au [][]byte) {
 		if len(nalu) == 0 {
 			continue
 		}
+		id.started = true
 		if _, err := id.file.Write(startCode); err != nil {
 			log.Printf("[recorder] write: %v", err)
 			return
@@ -169,18 +200,70 @@ func (id *StreamRecorder) writeMP4(au [][]byte, ts uint32) error {
 	return nil
 }
 
-// writeInit writes the fMP4 initialization segment (ftyp + moov).
+// writeInit writes the fMP4 initialization segment (ftyp + moov), declaring the
+// H264 video track and, when audio is enabled, the LPCM audio track.
 func (id *StreamRecorder) writeInit() error {
-	init := fmp4.Init{
-		Tracks: []*fmp4.InitTrack{{
-			ID:        1,
-			TimeScale: H264ClockRate,
-			Codec:     &fmp4.CodecH264{SPS: id.sps, PPS: id.pps},
-		}},
+	tracks := []*fmp4.InitTrack{{
+		ID:        1,
+		TimeScale: H264ClockRate,
+		Codec:     &fmp4.CodecH264{SPS: id.sps, PPS: id.pps},
+	}}
+	if id.audio {
+		// PCMU decodes to big-endian 16-bit PCM (LittleEndian defaults false).
+		tracks = append(tracks, &fmp4.InitTrack{
+			ID:        2,
+			TimeScale: PCMUSampleRate,
+			Codec:     &fmp4.CodecLPCM{BitDepth: 16, SampleRate: PCMUSampleRate, ChannelCount: 1},
+		})
 	}
-	if err := init.Marshal(id.file); err != nil {
+	if err := (fmp4.Init{Tracks: tracks}).Marshal(id.file); err != nil {
 		return fmt.Errorf("write init segment: %w", err)
 	}
+	id.started = true
+	return nil
+}
+
+// audioSample records one PCMU packet as an LPCM sample. Audio is dropped until
+// the first video keyframe (init written) so both tracks start aligned.
+func (id *StreamRecorder) audioSample(payload []byte) {
+	id.mu.Lock()
+	defer id.mu.Unlock()
+	if id.closed || !id.audio || !id.inited {
+		return
+	}
+	id.audioFrag = append(id.audioFrag, &fmp4.Sample{
+		Payload:  g711.DecodeMulaw(payload),
+		Duration: uint32(len(payload)),
+	})
+	if len(id.audioFrag) >= AudioFragmentSamples {
+		if err := id.flushAudioFragment(); err != nil {
+			log.Printf("[recorder] %v", err)
+		}
+	}
+}
+
+// flushAudioFragment writes the buffered audio samples as one fMP4 part (track 2),
+// sharing the global fragment sequence counter with the video track.
+func (id *StreamRecorder) flushAudioFragment() error {
+	if len(id.audioFrag) == 0 {
+		return nil
+	}
+	id.seq++
+	part := fmp4.Part{
+		SequenceNumber: id.seq,
+		Tracks: []*fmp4.PartTrack{{
+			ID:       2,
+			BaseTime: id.audioDecodeTime,
+			Samples:  id.audioFrag,
+		}},
+	}
+	if err := part.Marshal(id.file); err != nil {
+		return fmt.Errorf("write audio fragment: %w", err)
+	}
+	for _, sample := range id.audioFrag {
+		id.audioDecodeTime += uint64(sample.Duration)
+	}
+	id.audioFrag = nil
 	return nil
 }
 

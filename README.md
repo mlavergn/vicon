@@ -54,7 +54,7 @@ so the token can be refreshed non-interactively when the cache expires.
 ./vicon events get <traceId>               --email E --password P [--format ...]
 ./vicon events search --field F --value V  --email E --password P [--start S] [--end T] [--format ...]
 
-# Download a recorded clip (see HLS note below)
+# Download a recorded clip (HLS .m3u8 is remuxed to a single .mp4)
 ./vicon events download <traceId>          --email E --password P [--output FILE] [--force]
 ```
 
@@ -63,8 +63,12 @@ so the token can be refreshed non-interactively when the cache expires.
 
 ## Live streaming
 
-Records a live camera stream to disk, stopping on `Ctrl-C` or when the camera
-drops the connection.
+Records a live camera stream to disk, stopping on `Ctrl-C`, when the camera drops
+the connection, or if the peer connection fails.
+
+Battery cameras sleep and are woken on demand, so the first attempt can fail to
+connect (no media → `stream` reports "nothing saved" and writes no file). Just
+retry — the second attempt usually connects since the camera is already awake.
 
 ```bash
 # Default: fragmented MP4
@@ -78,8 +82,9 @@ ffplay -f h264 <serial>-<unixtime>.h264
 ```
 
 The MP4 is muxed in pure Go (no ffmpeg/cgo) as a **fragmented** MP4. It plays in
-VLC, ffplay/ffmpeg, and modern browsers. Audio is not captured yet (video only).
-Existing output files are not overwritten unless `--force` is given.
+VLC, ffplay/ffmpeg, and modern browsers. The camera's PCMU audio is captured too
+and recorded as an LPCM audio track (`--raw` is video-only H.264). Existing
+output files are not overwritten unless `--force` is given.
 
 `stream` requests the camera's high-resolution main channel by default
 (`--size high --resolution 2304x1296`). The camera's auto-bitrate may still
@@ -90,20 +95,21 @@ explicitly if desired:
 ./vicon stream <serial> --email E --password P --size low --resolution 640x360
 ```
 
+## Saved clip downloads (HLS)
+
+An event's `videoUrl` is an HLS playlist (`.m3u8`) referencing MPEG-TS segments.
+`events download` fetches the playlist and segments, then **remuxes them into a
+single `.mp4`** (H.264 video + AAC audio) in pure Go — no ffmpeg. Output defaults
+to `<traceId>.mp4`.
+
 ## Known limitations
 
-- **Saved clip downloads are HLS.** An event's `videoUrl` is an HLS playlist
-  (`.m3u8`) referencing `.ts` segments, not a flat file. `events download`
-  currently saves whatever the URL returns (the playlist). To produce a single
-  playable file today, hand the URL to ffmpeg:
-  `ffmpeg -i "<videoUrl>" -c copy clip.mp4`. Native segment download/concat is a
-  candidate follow-up.
-- **Live audio** is negotiated but dropped; only H.264 video is recorded.
-- **Live recording** can only be verified against a real camera; unit tests
-  cover the MP4 muxer with synthetic H.264.
+- **Live `stream`** (H.264 video + LPCM audio) is verified end-to-end against a
+  real camera. The HLS download remux is unit-tested with synthetic MPEG-TS; a
+  real-account run is still useful to confirm A/V sync on actual clips.
 
 ## Layout
 
-The unified application lives in `src/` (one struct per file, per `GOSTYLE.md`).
-The original `vico-cli/` and `vicostream/` modules remain as reference and will
-be removed once the unified app is fully validated.
+The application lives entirely in `src/` (one struct per file, per `GOSTYLE.md`).
+It was consolidated from the two upstream projects linked above, which have since
+been removed.

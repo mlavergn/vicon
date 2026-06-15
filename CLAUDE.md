@@ -4,18 +4,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Layout
 
-The active project is the **unified `vicon` CLI in `src/`** (`package main`,
-`github.com/mlavergn/vicon`) — it provides saved-data access (devices, events,
-clips) and live WebRTC recording, consolidating two upstream projects:
+The whole app is the **unified `vicon` CLI in `src/`** (`package main`,
+`github.com/mlavergn/vicon`): saved-data access (devices, events, clips) and live
+WebRTC recording. It was consolidated from two upstream projects —
+[vico-cli](https://github.com/dydx/vico-cli) (data API) and
+[vicostream](https://github.com/bbielsa/vicostream) (WebRTC) — which have since
+been removed; all work happens in `src/`.
 
-- `vico-cli/` — reference Cobra CLI for the Vicohome data API.
-- `vicostream/` — reference WebRTC (pion/webrtc) streamer.
-
-`vico-cli/` and `vicostream/` are kept only as **source material** and will be
-removed once `src/` is fully validated; do new work in `src/`, not in them.
-`PLAN.md` tracks the consolidation. `vico-cli/TESTING.md` is the model for the
-root `TESTING.md` acceptance checklist (this project verifies via manual
-acceptance tests against a live account, not just `go test`).
+`TESTING.md` is the acceptance checklist: this project verifies via manual
+acceptance tests against a live account, not just `go test`.
 
 ## Build / test / lint
 
@@ -26,8 +23,8 @@ Use the **top-level `Makefile`** (builds `src/`):
 - `make fmt` → `gofmt -w ./src`
 - `make lint` → `gofmt -l ./src` + `golint -set_exit_status ./src/...` (install: `go install golang.org/x/lint/golint@latest`)
 
-Pure Go — `CGO_ENABLED=0 go build ./src` must pass (no cgo/ffmpeg). The
-`vico-cli/` and `vicostream/` subdirs have their own legacy Makefiles.
+Pure Go — `CGO_ENABLED=0 go build ./src` must pass (no cgo/ffmpeg). `make build`
+injects the version from the `VERSION` file via ldflags (`main.version`).
 
 ## Auth model
 
@@ -37,9 +34,6 @@ command — no environment variables**. A successful login caches the JWT at
 The same token authenticates both hosts: the data API (`api-us.vicohome.io`,
 `Authorization: <token>`) and the live API (`api-us.vicoo.tech`,
 `Authorization: Bearer <token>`).
-
-(The legacy subprojects still use env vars: `vico-cli` reads
-`VICOHOME_EMAIL`/`VICOHOME_PASSWORD`; `vicostream` reads `VICO_TOKEN`/`VICO_SN`.)
 
 ## Go style (non-default — `gofmt` won't catch these)
 

@@ -34,6 +34,8 @@ type WebRTCPeer struct {
 	resolution    string
 	remoteDescSet chan struct{}
 	onSample      func(au [][]byte, ts uint32)
+	onAudio       func(payload []byte)
+	onFailed      func()
 }
 
 // NewWebRTCPeer creates a PeerConnection (H264 + PCMU codecs) and a DataChannel.
@@ -120,6 +122,9 @@ func NewWebRTCPeer(iceServers []ICEServer, serialNumber, size, resolution string
 	})
 	pc.OnConnectionStateChange(func(state pion.PeerConnectionState) {
 		log.Printf("[webrtc] peer connection state: %s", state.String())
+		if state == pion.PeerConnectionStateFailed && id.onFailed != nil {
+			id.onFailed()
+		}
 	})
 
 	return id, nil
@@ -151,15 +156,33 @@ func (id *WebRTCPeer) setOnSample(onSample func(au [][]byte, ts uint32)) {
 			go id.readVideoTrack(track)
 			return
 		}
-		go func() {
-			buf := make([]byte, 1500)
-			for {
-				if _, _, err := track.Read(buf); err != nil {
-					return
-				}
-			}
-		}()
+		go id.readAudioTrack(track)
 	})
+}
+
+// setOnAudio registers the audio payload callback (raw PCMU per RTP packet).
+func (id *WebRTCPeer) setOnAudio(onAudio func(payload []byte)) {
+	id.onAudio = onAudio
+}
+
+// setOnFailed registers a callback invoked when the peer connection fails, so
+// the session can shut down instead of waiting for a PEER_OUT or Ctrl-C.
+func (id *WebRTCPeer) setOnFailed(onFailed func()) {
+	id.onFailed = onFailed
+}
+
+// readAudioTrack reads RTP audio packets and emits each PCMU payload to onAudio
+// (the track is still drained when no callback is set).
+func (id *WebRTCPeer) readAudioTrack(track *pion.TrackRemote) {
+	for {
+		pkt, _, err := track.ReadRTP()
+		if err != nil {
+			return
+		}
+		if id.onAudio != nil && len(pkt.Payload) > 0 {
+			id.onAudio(append([]byte(nil), pkt.Payload...))
+		}
+	}
 }
 
 // readVideoTrack reads RTP packets, depacketizes NAL units, groups them into

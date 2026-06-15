@@ -73,6 +73,20 @@ type ticketResponse struct {
 	Data   Ticket `json:"data"`
 }
 
+// TicketAuthError reports that the ticket endpoint rejected the token with an
+// auth-refresh result code (account kicked / token missing|invalid|expired).
+// Unlike the data API, the ticket path has no built-in refresh, so the caller
+// re-logs in and retries once when it sees this (see CLI.stream).
+type TicketAuthError struct {
+	result int
+	msg    string
+}
+
+// Error renders the underlying API result.
+func (id TicketAuthError) Error() string {
+	return fmt.Sprintf("ticket API auth error (result=%d): %s", id.result, id.msg)
+}
+
 // TicketClient fetches WebRTC signaling tickets from the live-streaming API.
 // It authenticates with the same JWT used by the data API, sent as a Bearer
 // token to the vicoo.tech host.
@@ -134,6 +148,10 @@ func (id TicketClient) fetchTicket(jwt, serialNumber string) (Ticket, error) {
 		return Ticket{}, fmt.Errorf("parse ticket response: %w", err)
 	}
 	if parsed.Result != 0 {
+		switch parsed.Result {
+		case ErrorAccountKicked, ErrorTokenMissing, ErrorTokenInvalid, ErrorTokenExpired:
+			return Ticket{}, TicketAuthError{result: parsed.Result, msg: parsed.Msg}
+		}
 		return Ticket{}, fmt.Errorf("ticket API error (result=%d): %s", parsed.Result, parsed.Msg)
 	}
 	return parsed.Data, nil

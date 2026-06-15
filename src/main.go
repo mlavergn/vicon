@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -276,6 +277,18 @@ func (id *CLI) stream(cmd *cobra.Command, auth AuthClient, serial, output, size,
 	log.SetFlags(log.Ltime | log.Lmicroseconds)
 
 	ticket, err := NewTicketClient().fetchTicket(token, serial)
+	var authErr TicketAuthError
+	if errors.As(err, &authErr) {
+		// The cached token was rejected server-side (e.g. account kicked by a
+		// newer session). Mirror the data API's behavior: drop it, re-login,
+		// and retry the fetch once with a fresh token.
+		log.Printf("[stream] token rejected (%s); re-logging in", authErr.msg)
+		token, err = auth.forceLogin()
+		if err != nil {
+			return err
+		}
+		ticket, err = NewTicketClient().fetchTicket(token, serial)
+	}
 	if err != nil {
 		return fmt.Errorf("fetch ticket: %w", err)
 	}

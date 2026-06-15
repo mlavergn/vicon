@@ -30,10 +30,16 @@ injects the version from the `VERSION` file via ldflags (`main.version`).
 
 The unified app takes credentials as **`--email` / `--password` flags on every
 command — no environment variables**. A successful login caches the JWT at
-`~/.vicon/auth.json` (24h) and auto-refreshes on API error codes -1024..-1027.
-The same token authenticates both hosts: the data API (`api-us.vicohome.io`,
-`Authorization: <token>`) and the live API (`api-us.vicoo.tech`,
-`Authorization: Bearer <token>`).
+`~/.vicon/auth.json` (24h). The same token authenticates both hosts: the data API
+(`api-us.vicohome.io`, `Authorization: <token>`) and the live API
+(`api-us.vicoo.tech`, `Authorization: Bearer <token>`).
+
+Both halves recover from the auth-refresh result codes -1024..-1027
+(`ACCOUNT_GET_KICKED` / token missing|invalid|expired — e.g. a cached token that
+was kicked offline by a newer session), but via two paths: the data API retries
+transparently inside `AuthClient.execute`, while the live ticket fetch has no
+built-in retry, so `TicketClient.fetchTicket` surfaces a `TicketAuthError` that
+`CLI.stream` catches to `forceLogin` and retry the fetch once.
 
 ## Go style (non-default — `gofmt` won't catch these)
 

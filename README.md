@@ -33,7 +33,10 @@ Credentials are passed as flags on **every** command (no environment variables):
 
 A successful login caches the token at `~/.vicon/auth.json` (24h), so subsequent
 commands reuse it without a re-login network call; the flags are still required
-so the token can be refreshed non-interactively when the cache expires.
+so the token can be refreshed non-interactively — both when the cache expires and
+when the server rejects a still-cached token (e.g. it was kicked offline by a
+newer session, including `stream`'s live ticket request, which re-logs in and
+retries once).
 
 ```bash
 ./vicon login --email you@example.com --password secret

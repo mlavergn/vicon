@@ -118,6 +118,15 @@ func (id AuthClient) execute(req *http.Request) ([]byte, error) {
 	return respBody, nil
 }
 
+// forceLogin discards any cached token and performs a fresh credential login.
+// Used by paths that don't run through execute's auto-refresh (e.g. the live
+// ticket fetch) when a cached token is rejected server-side, such as after the
+// account is kicked offline by a newer session.
+func (id AuthClient) forceLogin() (string, error) {
+	_ = id.cache.clear()
+	return id.login()
+}
+
 // login performs a direct credential login and caches the token on success.
 func (id AuthClient) login() (string, error) {
 	if id.email == "" || id.password == "" {
